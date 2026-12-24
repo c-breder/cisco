@@ -3,7 +3,11 @@ package br.cbreder.cisco.android
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
+import br.cbreder.cisco.core.AlarmPlan
 import br.cbreder.cisco.core.AlarmSpec
+import br.cbreder.cisco.core.NAG_BASE
+import br.cbreder.cisco.core.NAG_EVERY_MIN
+import br.cbreder.cisco.core.TEST_ID
 import br.cbreder.cisco.core.Repeat
 import br.cbreder.cisco.core.isNag
 import br.cbreder.cisco.core.nextOccurrence
@@ -24,12 +28,21 @@ class AlarmReceiver : BroadcastReceiver() {
             "weekly" -> Repeat.Weekly(intent.getIntExtra(EXTRA_WEEKDAY, 0))
             else -> null
         }
+        val nags = intent.getStringArrayExtra(EXTRA_NAGS)?.toList().orEmpty()
         if (repeat != null) {
             val hour = intent.getIntExtra(EXTRA_HOUR, 8)
             val minute = intent.getIntExtra(EXTRA_MINUTE, 0)
-            reminders.arm(AlarmSpec(id, nextOccurrence(repeat, hour, minute, LocalDateTime.now().plusMinutes(1)), body, repeat, hour, minute))
+            reminders.arm(AlarmSpec(id, nextOccurrence(repeat, hour, minute, LocalDateTime.now().plusMinutes(1)), body, repeat, hour, minute, nags))
         } else {
             reminders.forget(id)
+        }
+        // Insistência: este aviso agenda o seguinte, 2 minutos depois, e assim por diante até alguém dizer "feito"
+        // (o "feito" cancela o aviso que estiver pendente). Quando é o aviso principal, recomeça a contagem do zero.
+        if (nags.isNotEmpty() && id != TEST_ID) {
+            val taskId = taskIdOf(id)
+            if (!isNag(id)) reminders.disarm(AlarmPlan.nagIds(taskId))
+            val k = if (isNag(id)) id - NAG_BASE - taskId * 100 else 0
+            reminders.arm(AlarmPlan.nextNag(taskId, k, nags, LocalDateTime.now().plusMinutes(NAG_EVERY_MIN)))
         }
         ReminderEvents.onFired?.invoke(taskIdOf(id), isNag(id))
     }
@@ -37,6 +50,7 @@ class AlarmReceiver : BroadcastReceiver() {
     companion object {
         const val EXTRA_ID = "id"
         const val EXTRA_BODY = "body"
+        const val EXTRA_NAGS = "nags"
         const val EXTRA_REPEAT = "repeat"
         const val EXTRA_WEEKDAY = "weekday"
         const val EXTRA_HOUR = "hour"

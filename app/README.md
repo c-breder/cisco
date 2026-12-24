@@ -4,7 +4,7 @@ Port nativo do Cisco (antes um app web em Capacitor). Mesma lógica, mesmo forma
 
 - `core/`: tudo que não depende do Android (parser, regras, Brain, memória, jarvis). Testado na JVM.
 - `android/`: alarmes (`AlarmManager`), notificações, configurações do sistema, reinício do celular.
-- A tela de conversa ainda é provisória (falta a direção visual).
+- `ui/`: a tela de conversa em Jetpack Compose (tons de azul, avatar do Cisco).
 
 ## Comandos
 

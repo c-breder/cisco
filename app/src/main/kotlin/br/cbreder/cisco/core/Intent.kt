@@ -76,6 +76,10 @@ sealed interface Intent {
     data object ResetConfirm : Intent
     data object ResetCancel : Intent
 
+    // rotinas de todo dia: ver, refazer do zero ou acrescentar mais uma
+    data object DailyRoutines : Intent
+    data class DailySetupStart(val replace: Boolean) : Intent
+
     // resetar só o dia de hoje: doses respondidas e avisos de dose (o resto das tarefas fica)
     data object ResetDay : Intent
 

@@ -17,6 +17,7 @@ class RulesContext(
     val lastFiredId: Int? = null,
     val lastFiredTask: FiredTask? = null,
     val noteMatches: (String) -> Int = { 0 }, // quantas anotações combinam com a pergunta
+    val daily: List<DailyCheck> = emptyList(), // rotinas de todo dia configuradas
 )
 
 // Palavras que podem sobrar numa resposta de hora: "tem hora sim, 14:16", "coloca pra 15h"
@@ -104,6 +105,11 @@ fun interpret(text: String, ctx: RulesContext): Intent {
     if (f == "confirmar resetar cisco" || (askedToReset && (f has """^(sim|pode|pode resetar|ok|isso|s)$"""))) return Intent.ResetConfirm
     if (f == "nao resetar" || (askedToReset && (f has """^(nao|n|deixa|melhor nao)$"""))) return Intent.ResetCancel
     if (f has """^(resetar?|reinicia(r)?)\s+(o\s+)?cisco$|^comecar\s+do\s+zero$""") return Intent.ResetAsk
+
+    // rotinas de todo dia (remédio, água...): ver, refazer ou acrescentar
+    if (f has """^(minhas\s+)?(rotinas?(\s+diarias?)?|tarefas\s+diarias|coisas\s+de\s+todo\s+dia)$""") return Intent.DailyRoutines
+    if (f has """^(refazer|refaz|reconfigurar|configurar|trocar|mudar)\s+(a\s+|as\s+|minha\s+|minhas\s+)?(rotinas?(\s+diarias?)?|tarefas\s+diarias)$""") return Intent.DailySetupStart(true)
+    if (f has """^(adicionar|adiciona|acrescentar|nova|novo|outra|outro|mais\s+uma)\s+(rotina(\s+diaria)?|tarefa\s+diaria)$""") return Intent.DailySetupStart(false)
 
     // resetar o dia: zera as doses de hoje e pergunta de novo (sem confirmação, não apaga nada além de hoje)
     if (f has """^(resetar?|zerar?|reinicia(r)?|limpar?)\s+(o\s+)?(dia|hoje)$|^comecar\s+(o\s+)?(dia|hoje)\s+(do zero|de novo)$|^comecar\s+(do zero|de novo)\s+(o\s+)?(dia|hoje)$""") return Intent.ResetDay
@@ -198,7 +204,7 @@ fun interpret(text: String, ctx: RulesContext): Intent {
     val fired = ctx.lastFiredTask
     val hasFired = (ctx.lastFiredId ?: 0) != 0
     val dailyJustAsked = pending is Pending.Daily &&
-        ctx.previousBotActions.any { a -> DAILY.any { c -> fold(a).startsWith("${fold(c.verb)} o ") } }
+        ctx.previousBotActions.any { a -> ctx.daily.any { c -> fold(a).startsWith("${fold(c.verb)} ") } }
     if (hasFired && fired != null && !fired.daily && !dailyJustAsked && saidDone(f, fired.text)) return Intent.TaskDoneLastFired
 
     // coisas diárias: botões "Tomei" / "Não tomei" / "Me lembre em 10 minutos", ou escrito
@@ -242,7 +248,7 @@ fun interpret(text: String, ctx: RulesContext): Intent {
 private fun dailyIntent(f: String, tail: (String) -> String, ctx: RulesContext): Intent? {
     val pending = ctx.pending
     val asked = if (pending is Pending.Daily) pending.key else null
-    for (check in DAILY) {
+    for (check in ctx.daily) {
         val verb = fold(check.verb)
         val infinitive = fold(check.task.split(" ")[0]) // "tomar"
         val name = fold(check.name)
@@ -269,7 +275,7 @@ private fun dailyIntent(f: String, tail: (String) -> String, ctx: RulesContext):
             if (asked == key && parseWhen(rest, ctx.now).relativeMs != null) return Intent.DailyRemind(key, tail(rest))
         }
         // "sim" / "não" soltos só valem se a última mensagem foi a pergunta (pode ter um "Já fez?" de outra tarefa no meio)
-        val lastWasQuestion = ctx.previousBotActions.any { fold(it) == "$verb o $name" }
+        val lastWasQuestion = ctx.previousBotActions.any { fold(it) == "$verb $name" }
         if (asked == key && lastWasQuestion) {
             if (f has """^(sim|ja|s|ja sim|sim ja)$""") return Intent.DailyTaken(key)
             if (f has """^(nao|n|ainda nao|nao ainda)$""") return Intent.DailyNotTaken(key)

@@ -15,6 +15,7 @@ import br.cbreder.cisco.core.Reminders
 import br.cbreder.cisco.core.Repeat
 import br.cbreder.cisco.core.ScheduledAlarm
 import br.cbreder.cisco.core.TEST_ID
+import br.cbreder.cisco.core.isNag
 import br.cbreder.cisco.core.Task
 import java.time.Instant
 import java.time.LocalDateTime
@@ -41,15 +42,25 @@ class AndroidReminders(private val ctx: Context) : Reminders {
                 null -> {}
             }
             intent.putExtra(AlarmReceiver.EXTRA_HOUR, spec.hour).putExtra(AlarmReceiver.EXTRA_MINUTE, spec.minute)
+            if (spec.nags.isNotEmpty()) intent.putExtra(AlarmReceiver.EXTRA_NAGS, spec.nags.toTypedArray())
         }
         return PendingIntent.getBroadcast(ctx, id, intent, PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
     }
+
+    private fun openApp() = PendingIntent.getActivity(
+        ctx, 0, Intent(ctx, br.cbreder.cisco.MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+        PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+    )
 
     fun arm(spec: AlarmSpec) {
         val at = millis(spec.at)
         registry.edit().putLong(spec.id.toString(), at).apply()
         val op = operation(spec.id, spec)
-        if (Build.VERSION.SDK_INT >= 31 && !alarms.canScheduleExactAlarms()) alarms.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, at, op)
+        if (isNag(spec.id)) {
+            // insistência: como despertador (setAlarmClock). O aviso normal é adiado pelo Android em modo de economia
+            // (no máximo um a cada ~9 minutos), e 2 minutos só se cumprem assim.
+            alarms.setAlarmClock(AlarmManager.AlarmClockInfo(at, openApp()), op)
+        } else if (Build.VERSION.SDK_INT >= 31 && !alarms.canScheduleExactAlarms()) alarms.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, at, op)
         else alarms.setExactAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, at, op)
     }
 

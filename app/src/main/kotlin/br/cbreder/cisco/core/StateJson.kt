@@ -46,6 +46,8 @@ class StateJson(private val zone: ZoneId = ZoneId.systemDefault()) {
         put("mistakes", JSONArray(s.mistakes.map { m -> JSONObject().put("at", out(m.at)).put("said", m.said).put("did", JSONArray(m.did)).put("recent", JSONArray(m.recent)) }))
         put("learned", JSONArray(s.learned.map { learned(it) }))
         put2("correctionFor", s.correctionFor)
+        put("dailyConfigs", JSONArray(s.dailyConfigs.map { JSONObject().put("task", it.task).put("doses", it.doses).put("firstHour", it.firstHour).put("firstMinute", it.firstMinute).put2("intervalHours", it.intervalHours).put2("key", it.key) }))
+        put("dailyAsked", s.dailyAsked)
         put("cleanup20261117", s.cleanup20261117)
         put2("lastDiagnosis", s.lastDiagnosis?.let { JSONObject().put("text", it.text).put("at", out(it.at)) })
     }
@@ -83,6 +85,7 @@ class StateJson(private val zone: ZoneId = ZoneId.systemDefault()) {
         is Pending.LinkDaily -> JSONObject().put("kind", "link_daily").put("taskId", p.taskId).put("key", p.key)
         is Pending.Which -> JSONObject().put("kind", "which").put("action", if (p.action == WhichAction.DELETE) "delete" else "done")
         is Pending.ConfirmLearn -> JSONObject().put("kind", "confirm_learn").put("wrong", p.wrong).put("right", p.right)
+        is Pending.DailySetup -> JSONObject().put("kind", "daily_setup").put("step", p.step.name.lowercase()).put2("task", p.task).put("doses", p.doses).put("hour", p.hour).put("minute", p.minute)
     }
 
     private fun habit(e: HabitEvent) = when (e) {
@@ -143,6 +146,9 @@ class StateJson(private val zone: ZoneId = ZoneId.systemDefault()) {
         }
         s.learned = o.list("learned") { learned(it) }
         s.correctionFor = o.str("correctionFor")
+        s.dailyConfigs = (o.optJSONArray("dailyConfigs")?.let { a -> (0 until a.length()).map { i -> a.getJSONObject(i) } } ?: emptyList())
+            .map { DailyConfig(it.getString("task"), it.getInt("doses"), it.getInt("firstHour"), it.optInt("firstMinute", 0), if (it.has("intervalHours") && !it.isNull("intervalHours")) it.getInt("intervalHours") else null, it.str("key")) }.toMutableList()
+        s.dailyAsked = o.optBoolean("dailyAsked", false)
         s.cleanup20261117 = o.optBoolean("cleanup20261117", false)
         s.lastDiagnosis = o.optJSONObject("lastDiagnosis")?.let { Diagnosed(it.getString("text"), inn(it.getString("at"))) }
     }
@@ -180,6 +186,7 @@ class StateJson(private val zone: ZoneId = ZoneId.systemDefault()) {
         "link_daily" -> Pending.LinkDaily(o.getInt("taskId"), o.getString("key"))
         "which" -> Pending.Which(if (o.getString("action") == "delete") WhichAction.DELETE else WhichAction.DONE)
         "confirm_learn" -> Pending.ConfirmLearn(o.getString("wrong"), o.getString("right"))
+        "daily_setup" -> Pending.DailySetup(DailyStep.valueOf(o.getString("step").uppercase()), o.str("task"), o.optInt("doses", 1), o.optInt("hour", 0), o.optInt("minute", 0))
         else -> null
     }
 

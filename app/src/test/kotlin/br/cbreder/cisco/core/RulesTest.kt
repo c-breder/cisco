@@ -39,7 +39,7 @@ class PersonaTest {
         assertEquals("Psiu! Hora de passar na farmácia.", alertText("Passar na farmácia", 0))
         assertEquals("Ei, vem aqui!", alertText(TIMER, 1))
         assertEquals("Psiu, ainda tô esperando: passar na farmácia. Já fez? Toque em \"Feito\".", nagText("Passar na farmácia", 1))
-        assertEquals(30, NAG_COUNT)
+        assertEquals(2L, NAG_EVERY_MIN)
     }
 }
 
@@ -65,7 +65,7 @@ class RulesTest {
         firedId: Int? = null,
         fired: FiredTask? = null,
         setup: SetupStep? = null,
-    ) = RulesContext(now, pending, setup, actions, firedId, fired)
+    ) = RulesContext(now, pending, setup, actions, firedId, fired, daily = listOf(TDAH.toCheck()))
     private fun i(text: String, c: RulesContext = ctx()) = interpret(text, c)
 
     @Test fun exemploDaFarmáciaViraTarefaComTempoRelativo() {
@@ -123,7 +123,7 @@ class RulesTest {
     }
     @Test fun sóValeQuandoFoiAPergunta() {
         val pending = Pending.Daily("tdah", "2026-11-14:2")
-        val ask = listOf("tomei o remedio de tdah")
+        val ask = listOf("tomei remedio de tdah")
         assertEquals(Intent.DailyTaken("tdah"), i("sim", ctx(pending, ask)))
         assertEquals(Intent.DailyNotTaken("tdah"), i("ainda não", ctx(pending, ask)))
         assertTrue(i("sim", ctx(pending)) !is Intent.DailyTaken)

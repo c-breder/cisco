@@ -91,6 +91,10 @@ class Brain(
     private fun pick(options: List<String>): String =
         if (options.isEmpty()) "" else options[Math.floor(random() * options.size).toInt() % options.size]
 
+    // rotinas de todo dia que você configurou (derivadas da memória)
+    private fun checks(): List<DailyCheck> = state.dailyConfigs.map { it.toCheck() }
+    private fun dailyCheck(key: String): DailyCheck? = checks().find { it.key == key }
+
     private val name: String? get() = state.userName?.takeIf { it.isNotEmpty() }
 
     // ", Carol" ou ""
@@ -127,6 +131,13 @@ class Brain(
             replies.addAll(resetTodayMess())
             state.cleanup20261117 = true
         }
+        // sobras de rotinas que não existem mais (ex.: o remédio de TDAH que vinha fixo antes de eu perguntar): saem
+        val keys = checks().map { it.key }.toSet()
+        for (t in state.tasks.filter { it.daily != null && it.daily!!.key !in keys }) {
+            reminders.cancel(t.id)
+            state.tasks.remove(t)
+        }
+        for (t in state.tasks.filter { it.dailyLink != null && it.dailyLink !in keys }) t.dailyLink = null
         val now = now()
         // cumprimento: primeira vez no dia ou depois de 2 horas sem abrir (não na apresentação nem quando vou perguntar o nome)
         val fresh = freshVisit(now)
@@ -155,6 +166,7 @@ class Brain(
             }
         }
         replies.addAll(insist(now, asked))
+        scheduleFirstDose()
         for (t in state.tasks.toList()) scheduleTask(t)
         val firstTime = !state.onboarded
         if (firstTime) {
@@ -169,6 +181,7 @@ class Brain(
         } else if (state.pending !is Pending.AskName) {
             if (state.setup == null) replies.addAll(startSetup()) else replies.addAll(resumeSetup())
         }
+        replies.addAll(maybeAskDaily())
         save()
         return replies
     }
@@ -206,7 +219,7 @@ class Brain(
         state.undo = null
         state.lastTaskId = null
         state.lastFiredId = null
-        return dailyTaken("tdah", null, "às 8h")
+        return emptyList()
     }
 
     // Reset pedido por você (comando "resetar cisco"), não a arrumação pontual de cima: limpa tudo
@@ -222,6 +235,7 @@ class Brain(
         state.undo = null
         state.lastTaskId = null
         state.lastFiredId = null
+        clearRoutines()
     }
 
     // "resetar dia": só o remédio de hoje. Esquece as respostas de hoje e os avisos de dose (as tarefas
@@ -250,6 +264,237 @@ class Brain(
         fresh.setup = state.setup
         fresh.lastSeenAt = now()
         state = fresh
+        scheduleFirstDose()
+    }
+
+    // Aviso da 1ª dose do dia (`firstHour`): um alarme que se repete todo dia nessa hora, direto no Android, sem
+    // virar tarefa (não aparece na lista nem ocupa número). Assim ele toca mesmo que você nunca abra o app; antes,
+    // o aviso da manhã só existia se a cadeia de doses do dia anterior tivesse chegado ao fim, e um reset ou uma
+    // dose pulada quebrava isso. Se você já respondeu a 1ª dose de hoje, o de hoje não toca (vale o de amanhã).
+    private suspend fun scheduleFirstDose() {
+        val list = checks()
+        for (i in list.size until MAX_ROUTINES) reminders.cancel(FIRST_DOSE_ID + i) // rotina apagada: o alarme dela não pode sobrar
+        for ((i, c) in list.withIndex()) {
+            val hour = c.firstHour ?: continue
+            var due = nextOccurrence(Repeat.Daily, hour, c.firstMinute, now())
+            if (slotDay(due) == slotDay(now()) && dosesLogged(c.key, slotDay(now())) > 0) {
+                due = nextOccurrence(Repeat.Daily, hour, c.firstMinute, due.plusMinutes(1))
+            }
+            val t = Task(FIRST_DOSE_ID + i, c.task, due, Repeat.Daily, false, now(), dailyLink = c.key)
+            t.alerts = alertsFor(t.text, name)
+            reminders.schedule(t, true, null)
+        }
+    }
+
+    // ---------- página "Tarefas": ver, editar e apagar fora da conversa ----------
+    suspend fun overview(): Overview = inQueue {
+        val now = now()
+        val today = now.toLocalDate()
+        val tasks = open().filter { it.daily == null }.sortedBy { it.due }.map { t ->
+            val due = t.due
+            val group = when {
+                due == null -> TaskGroup.UNDATED
+                t.awaiting != null || (t.repeat == null && !due.isAfter(now)) -> TaskGroup.OVERDUE
+                due.toLocalDate() == today -> TaskGroup.TODAY
+                due.toLocalDate() == today.plusDays(1) -> TaskGroup.TOMORROW
+                else -> TaskGroup.LATER
+            }
+            val input = when {
+                due == null -> ""
+                t.repeat == Repeat.Daily -> "todo dia às ${hhmm(due)}"
+                t.repeat is Repeat.Weekly -> formatRepeat(t.repeat!!, due)
+                else -> formatWhen(due, now)
+            }
+            TaskRow(t.id, t.text, if (due == null) "sem hora" else describe(t), input, group, t.repeat != null, t.text == TIMER)
+        }.sortedBy { it.group } // estável: dentro de cada grupo continua por hora
+        val routines = state.dailyConfigs.map { c ->
+            val (times, cut) = routineTimes(c)
+            val key = c.toCheck().key
+            RoutineRow(c, key, times, cut, dosesLogged(key, slotDay(now)))
+        }
+        Overview(routines, tasks)
+    }
+
+    // "Feito" na página: o mesmo que escrever "feito 3" na conversa
+    suspend fun finishTask(id: Int) = inQueue { handleNow("feito $id", false) }
+
+    // Apaga e devolve a tarefa para dar para desfazer
+    suspend fun removeTask(id: Int): Task? = inQueue {
+        val t = task(id) ?: return@inQueue null
+        reminders.cancel(t.id)
+        state.tasks.remove(t)
+        if (state.lastTaskId == t.id) state.lastTaskId = null
+        if (state.lastFiredId == t.id) state.lastFiredId = null
+        save()
+        t
+    }
+
+    suspend fun restoreTask(t: Task) = inQueue {
+        if (state.tasks.none { it.id == t.id }) state.tasks.add(t)
+        scheduleTask(t)
+        save()
+    }
+
+    // Edita o texto e o quando ("amanhã às 9h", "todo dia às 8h"; vazio = sem hora). Devolve o erro, ou null se deu certo.
+    suspend fun editTask(id: Int, text: String, whenText: String): String? = inQueue {
+        val t = task(id) ?: return@inQueue "Essa tarefa não existe mais."
+        val newText = text.trim().replaceFirstChar { it.uppercase() }
+        if (newText.isEmpty()) return@inQueue "Escreva o que é a tarefa."
+        val w = whenText.trim()
+        var parsed: ParseResult? = null
+        if (w.isNotEmpty()) {
+            val p = parseWhen(w, now())
+            val due = p.due ?: return@inQueue "Não entendi quando. Exemplos: \"amanhã às 9h\", \"daqui a 2 horas\", \"todo dia às 8h\"."
+            if (p.repeat == null && !due.isAfter(now())) return@inQueue "Essa hora já passou. Escolha uma hora que ainda vem."
+            parsed = p
+        }
+        if (t.text != newText) {
+            t.text = newText
+            t.alerts = alertsFor(newText, name)
+        }
+        t.awaiting = null
+        if (parsed != null) {
+            applyWhen(t, parsed)
+        } else {
+            reminders.cancel(t.id)
+            t.due = null
+            t.repeat = null
+            t.firedAt = null
+        }
+        if (t.due != null) scheduleTask(t)
+        save()
+        null
+    }
+
+    // Cria ou troca uma rotina de todo dia (oldKey = a que está sendo editada). Devolve o erro, ou null se deu certo.
+    suspend fun saveRoutine(oldKey: String?, name: String, doses: String, first: String, interval: String): String? = inQueue {
+        val task = name.trim().trimEnd('.', '!', '?').replaceFirstChar { it.lowercase() }
+        if (!startsWithInfinitive(task)) return@inQueue "Escreva como um verbo, por exemplo: \"tomar remédio de TDAH\" ou \"beber água\"."
+        val n = parseCount(doses) ?: return@inQueue "Quantas vezes por dia: um número de 1 a 12."
+        val (h, m) = parseClock(first) ?: return@inQueue "Não entendi a hora do primeiro aviso. Escreva assim: 8h, 8:30 ou 9 da noite."
+        val hours = if (n > 1) (parseCount(interval) ?: return@inQueue "O intervalo entre os avisos, em horas: um número de 1 a 12.") else null
+        val config = DailyConfig(task, n, h, m, hours)
+        val key = config.toCheck().key
+        val index = oldKey?.let { k -> state.dailyConfigs.indexOfFirst { it.toCheck().key == k } } ?: -1
+        if (state.dailyConfigs.withIndex().any { (i, c) -> i != index && c.toCheck().key == key }) return@inQueue "Você já tem essa tarefa de todo dia."
+        if (index < 0 && state.dailyConfigs.size >= MAX_ROUTINES) return@inQueue "Já são $MAX_ROUTINES tarefas de todo dia, que é o máximo."
+        if (index >= 0) {
+            // os avisos de dose já marcados eram do jeito antigo: saem, e as tarefas ligadas passam para a nova chave
+            for (t in state.tasks.filter { it.daily?.key == oldKey }) { reminders.cancel(t.id); state.tasks.remove(t) }
+            for (t in state.tasks.filter { it.dailyLink == oldKey }) t.dailyLink = key
+            state.dailyConfigs[index] = config
+        } else {
+            state.dailyConfigs.add(config)
+        }
+        state.dailyAsked = true
+        scheduleFirstDose()
+        save()
+        null
+    }
+
+    // Apaga a rotina (e os avisos de dose dela). Devolve onde ela estava, para desfazer.
+    suspend fun removeRoutine(key: String): Pair<DailyConfig, Int>? = inQueue {
+        val index = state.dailyConfigs.indexOfFirst { it.toCheck().key == key }
+        if (index < 0) return@inQueue null
+        val config = state.dailyConfigs.removeAt(index)
+        for (t in state.tasks.filter { it.daily?.key == key }) { reminders.cancel(t.id); state.tasks.remove(t) }
+        for (t in state.tasks.filter { it.dailyLink == key }) t.dailyLink = null
+        scheduleFirstDose()
+        save()
+        config to index
+    }
+
+    suspend fun restoreRoutine(config: DailyConfig, index: Int) = inQueue {
+        if (state.dailyConfigs.none { it.toCheck().key == config.toCheck().key }) state.dailyConfigs.add(index.coerceIn(0, state.dailyConfigs.size), config)
+        scheduleFirstDose()
+        save()
+    }
+
+    // ---------- configurar as rotinas de todo dia ----------
+    private fun sayDailyAsk(): String = say(
+        "Tem alguma tarefa que se repete todo dia e que você precisa que eu te lembre? Pode ser um remédio, uma vitamina, beber água... Se não tiver, é só dizer \"não\" (depois dá pra configurar escrevendo \"rotina diária\").",
+        listOf(ChatAction("Sim", "sim"), ChatAction("Não", "não")),
+    )
+
+    private fun sayDailyName(): String = say("Qual é? Escreva como um verbo, por exemplo: \"tomar remédio de TDAH\" ou \"beber água\".")
+
+    // Pergunta se tem rotinas, só uma vez (e de novo depois de resetar), quando já deu pra falar de outra coisa:
+    // sabe o seu nome e a configuração do celular já acabou.
+    private suspend fun maybeAskDaily(): List<String> {
+        if (state.dailyAsked || state.pending != null || !state.onboarded || state.userName == null) return emptyList()
+        if (!(state.setup == SetupStep.DONE || !system.info().native)) return emptyList()
+        state.dailyAsked = true
+        state.pending = Pending.DailySetup(DailyStep.ASK)
+        return listOf(sayDailyAsk())
+    }
+
+    private suspend fun dailySetupStep(p: Pending.DailySetup, text: String): List<String> {
+        val f = fold(text)
+        if (f has """^(cancela|cancelar|deixa|deixa pra la|esquece|sair|chega|para)$""") {
+            state.pending = null
+            return listOf(say("Tá bom, deixei como estava. Quando quiser, escreva \"rotina diária\"."))
+        }
+        val yes = f has """^(sim|s|tenho|tem|quero|claro|isso|pode|tenho sim|tem sim)\b"""
+        val no = f has """^(nao|n|nenhuma|nada|nao tenho|agora nao|so isso|so essa|pular)\b"""
+        when (p.step) {
+            DailyStep.ASK -> {
+                if (yes) { state.pending = Pending.DailySetup(DailyStep.NAME); return listOf(sayDailyName()) }
+                if (no) { state.pending = null; return listOf(say("Tá bom! Quando precisar, escreva \"rotina diária\" e eu pergunto.")) }
+                return listOf(say("É só responder sim ou não: tem alguma tarefa de todo dia pra eu te lembrar?", listOf(ChatAction("Sim", "sim"), ChatAction("Não", "não"))))
+            }
+            DailyStep.NAME -> {
+                val task = text.trim().trimEnd('.', '!', '?').replaceFirstChar { it.lowercase() }
+                if (!startsWithInfinitive(task)) return listOf(say("Escreva como um verbo, por exemplo: \"tomar remédio de TDAH\" ou \"beber água\"."))
+                state.pending = Pending.DailySetup(DailyStep.COUNT, task)
+                return listOf(say("Quantas vezes por dia? (por exemplo: 3)"))
+            }
+            DailyStep.COUNT -> {
+                val n = parseCount(text) ?: return listOf(say("Me diz só o número de vezes por dia, de 1 a 12. Por exemplo: 3."))
+                state.pending = p.copy(step = DailyStep.FIRST, doses = n)
+                return listOf(say("A que horas é o primeiro aviso do dia? (por exemplo: 8h ou 8:30)"))
+            }
+            DailyStep.FIRST -> {
+                val (h, m) = parseClock(text) ?: return listOf(say("Não entendi a hora. Escreva assim: 8h, 8:30 ou 9 da noite."))
+                if (p.doses == 1) return finishDailySetup(p.copy(hour = h, minute = m), null)
+                state.pending = p.copy(step = DailyStep.INTERVAL, hour = h, minute = m)
+                return listOf(say("De quantas em quantas horas são os outros avisos? (por exemplo: 5)"))
+            }
+            DailyStep.INTERVAL -> {
+                val hours = parseCount(text) ?: return listOf(say("Me diz o intervalo em horas, de 1 a 12. Por exemplo: 5."))
+                return finishDailySetup(p, hours)
+            }
+            DailyStep.MORE -> {
+                if (yes) { state.pending = Pending.DailySetup(DailyStep.NAME); return listOf(sayDailyName()) }
+                if (no) { state.pending = null; return listOf(say("Pronto! Qualquer mudança, escreva \"rotina diária\".")) }
+                return listOf(say("Tem mais alguma tarefa de todo dia? Responda sim ou não.", listOf(ChatAction("Sim", "sim"), ChatAction("Não", "não"))))
+            }
+        }
+    }
+
+    private suspend fun finishDailySetup(p: Pending.DailySetup, interval: Int?): List<String> {
+        val config = DailyConfig(p.task!!, p.doses, p.hour, p.minute, interval)
+        val key = config.toCheck().key
+        state.dailyConfigs = (state.dailyConfigs.filter { it.toCheck().key != key } + config).take(MAX_ROUTINES).toMutableList()
+        scheduleFirstDose()
+        val (shown, cut) = routineTimes(config)
+        val list = joinTimes(shown)
+        val cutNote = if (cut) " A última cairia depois das ${LAST_DOSE_HOUR}h, então essa eu não marco." else ""
+        val perDay = if (p.doses == 1) "uma vez por dia" else "${p.doses} vezes por dia"
+        state.pending = Pending.DailySetup(DailyStep.MORE)
+        return listOf(
+            say(
+                "Anotado: ${config.task}, $perDay (${list}).$cutNote O primeiro aviso toca todo dia, mesmo com o app fechado; os outros eu marco quando você me disser que fez.",
+                null,
+                "rotina diária · ${config.task}",
+            ),
+            say("Tem mais alguma tarefa de todo dia?", listOf(ChatAction("Sim", "sim"), ChatAction("Não", "não"))),
+        )
+    }
+
+    private suspend fun clearRoutines() {
+        state.dailyConfigs = mutableListOf()
+        state.dailyAsked = false
+        scheduleFirstDose() // sem rotinas: cancela os alarmes diários
     }
 
     // ---------- coisas diárias (remédio) ----------
@@ -281,7 +526,7 @@ class Brain(
         val autoSkipped = autoSkipStale(now).toMutableList()
         val hello = "${greeting(periodOf(now))}$comma!"
         val ask = mutableListOf<DailyAsk>()
-        for (c in DAILY) {
+        for (c in checks()) {
             // tarefa que cuida dessa dose: a do sistema (t.daily) ou a sua, ligada por "sim, é o remédio" (t.dailyLink)
             fun isDose(t: Task) = t.daily?.key == c.key || t.dailyLink == c.key
             // lembrete de dose esquecido há mais de 6 horas, sem NENHUMA resposta (nem "não tomei"): antes só fechava
@@ -290,7 +535,7 @@ class Brain(
                 val daily = t.daily
                 if (daily != null) {
                     skipDose(daily.key, daily.slot, now)
-                    autoSkipped.add(say(">:/ Fiquei muito tempo sem resposta sobre o ${c.name} ${periodName(periodOf(t.due!!))}, então pulei essa dose sozinho."))
+                    autoSkipped.add(say(">:/ Fiquei muito tempo sem resposta sobre ${c.name} ${periodName(periodOf(t.due!!))}, então pulei essa dose sozinho."))
                 } else {
                     t.done = true
                     reminders.cancel(t.id)
@@ -308,12 +553,12 @@ class Brain(
             val again = dailyAnswer(c.key, slot) == DailyAnswer.NOT
             if (overdueTask == null && !fresh && !again) continue
             // já tem um lembrete agendado pra essa dose: ele quem avisa na hora, não pergunta antes
-            if (overdueTask == null && reminderTasks.isNotEmpty()) continue
+            if (overdueTask == null && reminderTasks.any { slotDay(it.due!!) == day }) continue
             ask.add(DailyAsk(c, slot, again, at))
         }
         if (ask.isEmpty()) return if (fresh) autoSkipped + say(hello) else autoSkipped
         val replies = ask.mapIndexed { i, (c, _, again, at) ->
-            val question = if (again && !fresh) "E o ${c.name} ${periodName(periodOf(at))}, já tomou?" else c.question(at)
+            val question = if (again && !fresh) "De novo: ${c.question(at)}" else c.question(at)
             say(if (i == 0 && fresh) "$hello $question" else question, dailyButtons(c))
         }
         state.pending = Pending.Daily(ask[0].c.key, ask[0].slot)
@@ -330,9 +575,9 @@ class Brain(
     }
 
     private fun dailyButtons(c: DailyCheck) = listOf(
-        ChatAction(upper(c.verb), "${c.verb} o ${c.name}"),
-        ChatAction("Não ${c.verb}", "não ${c.verb} o ${c.name}"),
-        ChatAction("Não vou tomar hoje", "não vou tomar o ${c.name} hoje"),
+        ChatAction(upper(c.verb), "${c.verb} ${c.name}"),
+        ChatAction("Não ${c.verb}", "não ${c.verb} ${c.name}"),
+        ChatAction("Não vou ${c.infinitive} hoje", "não vou ${c.infinitive} ${c.name} hoje"),
         ChatAction("Me lembre em 10 minutos", "me lembre do ${c.name} em 10 minutos"),
     )
 
@@ -381,13 +626,19 @@ class Brain(
         val ok = pick(listOf("Boa$comma!", "Anotado$comma, ${c.verb}!", "Isso aí$comma!"))
         val day = slotDayOf(slot)
         val n = doseNumberOfSlot(slot)
+        scheduleFirstDose() // respondeu a dose: o alarme de hoje pode já não valer
         val interval = c.intervalHours ?: return listOf(say("$ok Essa era a última de hoje.", null, detail))
         val last = isLastDose(c, n, whenTaken.plusHours(interval.toLong()))
         if (last && c.firstHour == null) return listOf(say("$ok Essa era a última de hoje.", null, detail))
         // última dose do dia (a 3ª, ou a que deixaria a próxima depois da hora-limite): agenda a 1ª de amanhã numa hora fixa
-        val due = if (last) nextDayAt(day, c.firstHour!!) else whenTaken.plusHours(interval.toLong())
+        val due = if (last) nextDayAt(day, c.firstHour!!, c.firstMinute) else whenTaken.plusHours(interval.toLong())
         val next = if (last) doseSlot(dayKey(due.toLocalDate()), 1) else doseSlot(day, n + 1)
         clearDaily(key, next, false)
+        if (last) {
+            // amanhã às 8h quem avisa é o lembrete diário (não precisa de um segundo)
+            detail += " · próxima ${hhmm(due)}"
+            return listOf(say("$ok Essa era a última de hoje. Te lembro amanhã às ${hhmm(due)}.", null, detail))
+        }
         if (!last && !due.isAfter(now)) {
             // contou tarde: a próxima já devia ter sido tomada
             state.pending = Pending.Daily(key, next)
@@ -420,15 +671,17 @@ class Brain(
             linked.awaiting = null
             scheduleTask(linked)
         }
+        scheduleFirstDose()
         val interval = c.intervalHours ?: return null
         val day = slotDayOf(slot)
         val n = doseNumberOfSlot(slot)
         val last = isLastDose(c, n, now.plusHours(interval.toLong()))
         if (last && c.firstHour == null) return null
-        val due = if (last) nextDayAt(day, c.firstHour!!) else now.plusHours(interval.toLong())
+        val due = if (last) nextDayAt(day, c.firstHour!!, c.firstMinute) else now.plusHours(interval.toLong())
         if (!due.isAfter(now)) return null // já tão atrasada que nem dá pra agendar; a pergunta normal resolve na próxima vez
         val next = if (last) doseSlot(dayKey(due.toLocalDate()), 1) else doseSlot(day, n + 1)
         clearDaily(key, next, false)
+        if (last) return due // amanhã às 8h quem avisa é o lembrete diário
         val t = Task(state.nextId++, c.task, due, null, false, now, daily = DailyRef(key, next))
         t.alerts = alertsFor(t.text, name)
         state.tasks.add(t)
@@ -453,11 +706,11 @@ class Brain(
     // verdade (só reaparece como pergunta quando você abre o app). Resolve sozinha como "pulou" e libera a próxima.
     private suspend fun autoSkipStale(now: LocalDateTime): List<String> {
         val replies = mutableListOf<String>()
-        for (c in DAILY) {
+        for (c in checks()) {
             val entry = state.dailyLog.filter { it.key == c.key }.lastOrNull()
             if (entry == null || entry.answer != DailyAnswer.NOT || msBetween(entry.at, now) < SIX_HOURS) continue
             skipDose(c.key, entry.slot, now)
-            replies.add(say(">:/ Já fazia muito tempo sem resposta sobre o ${c.name} ${periodName(periodOf(entry.at))}, então pulei essa dose sozinho."))
+            replies.add(say(">:/ Já fazia muito tempo sem resposta sobre ${c.name} ${periodName(periodOf(entry.at))}, então pulei essa dose sozinho."))
         }
         return replies
     }
@@ -478,12 +731,12 @@ class Brain(
     // (o Android limita a 500 alarmes por app, e cada tarefa que insiste usa 31)
     private suspend fun scheduleTask(t: Task) {
         if (t.alerts == null) t.alerts = alertsFor(t.text, name) // tarefas antigas, de antes dos avisos guardados
-        val nearest = open().filter { it.due != null }.take(12).map { it.id }
-        reminders.schedule(t, t.id in nearest, t.awaiting)
+        reminders.schedule(t, true, t.awaiting) // toda tarefa insiste: só há um alarme de insistência pendente por vez
     }
 
     // Reagenda tudo (depois de reiniciar o celular, que apaga os alarmes)
     suspend fun rearm() = inQueue {
+        scheduleFirstDose()
         for (t in state.tasks.toList()) scheduleTask(t)
     }
 
@@ -508,6 +761,15 @@ class Brain(
 
     // Botões da notificação
     suspend fun onAction(taskId: Int, action: NotificationAction): String? = inQueue {
+        if (taskId in FIRST_DOSE_ID until FIRST_DOSE_ID + state.dailyConfigs.size) {
+            // botões do alarme da 1ª dose: não é uma tarefa, então vira o comando equivalente do remédio
+            val c = checks()[taskId - FIRST_DOSE_ID]
+            return@inQueue when (action) {
+                NotificationAction.DONE -> handleNow("${c.verb} ${c.name}", false).firstOrNull()
+                NotificationAction.SNOOZE -> handleNow("me lembre do ${c.name} em 10 minutos", false).firstOrNull()
+                NotificationAction.OPEN -> null
+            }
+        }
         when (action) {
             NotificationAction.DONE -> handleNow("feito $taskId", false).firstOrNull()
             NotificationAction.SNOOZE -> handleNow("adia $taskId 10 min", false).firstOrNull()
@@ -537,6 +799,13 @@ class Brain(
                 request = learned
             }
         }
+        val setupPending = state.pending
+        if (setupPending is Pending.DailySetup) {
+            val replies = dailySetupStep(setupPending, request).toMutableList()
+            current = null
+            save()
+            return replies
+        }
         val correcting = if (echo) state.correctionFor else null
         val fired = task(state.lastFiredId ?: -1)
         val intent = interpret(
@@ -549,6 +818,7 @@ class Brain(
                 lastFiredId = state.lastFiredId,
                 lastFiredTask = if (fired != null && !fired.done) FiredTask(fired.text, fired.daily != null) else null,
                 noteMatches = { q -> findNotes(q).size },
+                daily = checks(),
             ),
         )
         // foto de como tudo estava: "erro" na próxima mensagem volta para cá
@@ -609,7 +879,11 @@ class Brain(
                 val hello = "${intent.hello}$comma!"
                 return listOf(say(if (today.isNotEmpty()) "$hello Pra hoje você tem:\n${today.joinToString("\n") { line(it) }}" else "$hello Nada marcado pra hoje. Quer que eu anote alguma coisa?"))
             }
-            is Intent.NameSet -> return setName(intent.name)
+            is Intent.NameSet -> {
+                val replies = setName(intent.name).toMutableList()
+                replies.addAll(maybeAskDaily())
+                return replies
+            }
 
             is Intent.TaskNew -> {
                 // Só tempo, sem nome de tarefa ("30 minutos", "daqui 10 min"): se tem algo esperando resposta
@@ -733,7 +1007,9 @@ class Brain(
             }
             Intent.SetupNext -> {
                 val idx = SETUP_ORDER.indexOf(state.setup ?: SetupStep.DONE)
-                return advanceSetup(SETUP_ORDER.getOrNull(idx + 1) ?: SetupStep.DONE)
+                val replies = advanceSetup(SETUP_ORDER.getOrNull(idx + 1) ?: SetupStep.DONE).toMutableList()
+                replies.addAll(maybeAskDaily())
+                return replies
             }
             Intent.SetupExactAlarm -> {
                 reminders.openExactAlarmSettings()
@@ -763,15 +1039,28 @@ class Brain(
 
             Intent.ResetAsk -> return listOf(
                 say(
-                    "Quer mesmo limpar tudo — tarefas, anotações, correções aprendidas e as doses já respondidas hoje? Os hábitos que já reparei continuam guardados. Depois disso, quando tomar a próxima dose, me fala \"tomei\" ou \"tomei às 8h\" (com a hora) que eu recomeço a contagem.",
+                    "Quer mesmo limpar tudo — tarefas, anotações, correções aprendidas, as doses já respondidas hoje e as tarefas de todo dia (aí eu pergunto de novo quais são)? Os hábitos que já reparei continuam guardados.",
                     listOf(ChatAction("Sim, resetar", "confirmar resetar cisco"), ChatAction("Não", "não resetar")),
                 ),
             )
             Intent.ResetConfirm -> {
                 resetKeepingHabits()
-                return listOf(say("Pronto, limpei tudo. Quando tomar a próxima dose do remédio de TDAH, me fala \"tomei\" ou \"tomei às 8h\" (com a hora) que eu recomeço a contagem."))
+                return listOf(say("Pronto, limpei tudo, inclusive as tarefas de todo dia. Vou te perguntar de novo quais são.")) + maybeAskDaily()
             }
             Intent.ResetCancel -> return listOf(say("Tá bom, não mexi em nada."))
+
+            Intent.DailyRoutines -> {
+                val list = checks()
+                if (list.isEmpty()) return listOf(say("Você ainda não tem nenhuma tarefa de todo dia. Quer configurar agora?", listOf(ChatAction("Configurar", "adicionar rotina diária"))))
+                val lines = list.joinToString("\n") { c -> "- ${c.task}: ${c.doses}x por dia, 1º aviso às ${hhmm(LocalDateTime.of(2000, 1, 1, c.firstHour ?: 0, c.firstMinute))}" + (c.intervalHours?.let { ", de $it em $it horas" } ?: "") }
+                return listOf(say("Suas tarefas de todo dia:\n$lines", listOf(ChatAction("Adicionar outra", "adicionar rotina diária"), ChatAction("Refazer do zero", "refazer rotina diária"))))
+            }
+            is Intent.DailySetupStart -> {
+                if (intent.replace) clearRoutines()
+                state.dailyAsked = true
+                state.pending = Pending.DailySetup(DailyStep.NAME)
+                return listOf(sayDailyName())
+            }
 
             Intent.ResetDay -> {
                 resetDay()
@@ -785,7 +1074,7 @@ class Brain(
             )
             Intent.WipeConfirm -> {
                 wipeMemory()
-                return listOf(say("Pronto, apaguei a memória toda. Comecei do zero."))
+                return listOf(say("Pronto, apaguei a memória toda. Comecei do zero.")) + maybeAskDaily()
             }
             Intent.WipeCancel -> return listOf(say("Tá bom, não apaguei nada."))
 
@@ -858,7 +1147,7 @@ class Brain(
         val due = t.due
         if (t.repeat != Repeat.Daily || due == null || t.daily != null || t.dailyLink != null) return emptyList()
         val text = fold(t.text)
-        val c = DAILY.find { fold(it.name.split(" ")[0]) in text } ?: return emptyList()
+        val c = checks().find { fold(it.name.split(" ")[0]) in text } ?: return emptyList()
         val p = periodOf(due)
         if (fold(c.name.split(" ").last()) in text) return linkDaily(t.id, c.key)
         state.pending = Pending.LinkDaily(t.id, c.key)
@@ -875,7 +1164,7 @@ class Brain(
         t.dailyLink = key
         val p = periodName(periodOf(t.due ?: now()))
         val next = c.intervalHours?.let { " e já marco a próxima $it horas depois" } ?: ""
-        return listOf(say("Combinado! Quando você disser que ${c.verb}, conto como a dose $p do ${c.name}$next."))
+        return listOf(say("Combinado! Quando você disser que ${c.verb}, conto como a dose $p de ${c.name}$next."))
     }
 
     // Põe a hora na tarefa e agenda. Devolve o que a resposta precisa contar.
@@ -1333,11 +1622,18 @@ class Brain(
         val scheduled = d.pending.filter { !isNag(it.id) }.map { taskIdOf(it.id) }.toSet()
         val expected = open().filter { it.due != null && (it.repeat != null || it.due!!.isAfter(now())) }
         val missing = expected.filter { it.id !in scheduled }
-        lines.add("- Lembretes com hora em aberto: ${expected.size}. Agendados no Android: ${d.pending.count { it.id != TEST_ID && !isNag(it.id) }} (mais ${d.pending.count { isNag(it.id) }} avisos de insistência).")
+        val firstDoseIds = checks().indices.map { FIRST_DOSE_ID + it }
+        val firstDoseMissing = firstDoseIds.any { it !in scheduled }
+        lines.add("- Lembretes com hora em aberto: ${expected.size + firstDoseIds.size} (inclui o aviso diário da 1ª dose do remédio). Agendados no Android: ${d.pending.count { it.id != TEST_ID && !isNag(it.id) }} (mais ${d.pending.count { isNag(it.id) }} avisos de insistência).")
         if (missing.isNotEmpty()) {
             lines.add("- Sumiram do Android: ${missing.joinToString(", ") { lower(it.text) }}. Isso costuma acontecer quando o sistema fecha o app à força. Já agendei de novo.")
             for (t in missing) scheduleTask(t)
-        } else if (expected.isNotEmpty()) lines.add("- Todos estão agendados certinho.")
+        }
+        if (firstDoseMissing) {
+            lines.add("- O aviso diário da 1ª dose do remédio tinha sumido do Android. Já agendei de novo.")
+            scheduleFirstDose()
+        }
+        if (missing.isEmpty() && !firstDoseMissing && (expected.isNotEmpty() || firstDoseIds.isNotEmpty())) lines.add("- Todos estão agendados certinho.")
         lines.addAll(
             listOf(
                 "", "No Xiaomi, confira em Configurações > Apps > Gerenciar apps > Cisco:", "- \"Início automático\": ligado", "- \"Economia de bateria\": Sem restrições",
@@ -1394,5 +1690,7 @@ class Brain(
     private fun listOrEmpty(title: String, tasks: List<Task>, empty: String): String =
         if (tasks.isNotEmpty()) "$title\n${tasks.joinToString("\n") { line(it) }}" else empty
 }
+
+private const val MAX_ROUTINES = 10
 
 private val SETUP_ORDER = listOf(SetupStep.NOTIFICATIONS, SetupStep.BATTERY, SetupStep.AUTOSTART, SetupStep.FLOATING, SetupStep.RECENTS, SetupStep.DONE)

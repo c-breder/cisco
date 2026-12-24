@@ -69,6 +69,7 @@ class StateJsonTest : BrainTestBase() {
         val storage = FileStorage(file, json)
         val b = newBrain(storage)
         b.state.userName = ""
+        b.state.dailyAsked = true
         b.start()
         b.handle("comprar pão amanhã às 7h")
         assertTrue(file.exists())

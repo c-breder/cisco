@@ -96,6 +96,8 @@ class State {
     var mistakes: MutableList<Mistake> = mutableListOf() // o que entendi errado: você escreveu "erro" (máx. 100)
     var learned: MutableList<Learned> = mutableListOf() // correções que você ensinou depois de "erro"
     var correctionFor: String? = null // depois de "erro": a frase que entendi errado (a próxima mensagem ensina o certo)
+    var dailyConfigs: MutableList<DailyConfig> = mutableListOf() // rotinas de todo dia que você configurou
+    var dailyAsked = false // já perguntei se você tem rotinas de todo dia (volta a false ao resetar)
     var cleanup20261117 = false // já rodou a arrumação única da bagunça de 17/11
     var lastDiagnosis: Diagnosed? = null // texto do último "diagnóstico", mandado pro jarvis na hora
 
@@ -121,6 +123,8 @@ class State {
         c.mistakes = mistakes.toMutableList()
         c.learned = learned.toMutableList()
         c.correctionFor = correctionFor
+        c.dailyConfigs = dailyConfigs.toMutableList()
+        c.dailyAsked = dailyAsked
         c.cleanup20261117 = cleanup20261117
         c.lastDiagnosis = lastDiagnosis
     }

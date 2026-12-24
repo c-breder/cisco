@@ -10,17 +10,31 @@ import java.time.temporal.ChronoUnit
 
 enum class Period { MORNING, AFTERNOON, NIGHT }
 
+// Uma rotina de todo dia que você configurou ("tomar remédio de TDAH", 3 vezes, 1º aviso às 8h, de 5 em 5 horas).
+// É isto que fica salvo na memória; o DailyCheck abaixo é derivado dela.
+data class DailyConfig(
+    val task: String, // como você descreveu, começando por um verbo no infinitivo: "tomar remédio de TDAH"
+    val doses: Int, // quantas vezes por dia
+    val firstHour: Int, // hora do 1º aviso do dia
+    val firstMinute: Int = 0,
+    val intervalHours: Int? = null, // de quantas em quantas horas são os outros avisos (null se é uma vez só por dia)
+    val key: String? = null, // identificador; se faltar, sai do texto da tarefa
+)
+
 class DailyCheck(
     val key: String,
-    val name: String, // "remédio de TDAH"
-    val task: String, // texto do lembrete de "me lembre em 10 minutos"
-    val verb: String, // pretérito, primeira pessoa: "tomei" / "não tomei"
+    val name: String, // "remédio de TDAH" (o que vem depois do verbo)
+    val task: String, // "tomar remédio de TDAH": texto do lembrete
+    val verb: String, // pretérito, primeira pessoa: "tomei" / "bebi"
     val doses: Int, // quantas doses por dia (ex.: 3); conta por dose, não por nome de período (ver slotDay)
     val question: (LocalDateTime) -> String, // a hora usada é a de agora (ou a do lembrete que tocou), nunca guardada
     val intervalHours: Int? = null, // depois de uma dose, lembra da próxima nesse intervalo (não depois da última do dia)
     val firstHour: Int? = null, // depois da última dose do dia, agenda a 1ª dose de amanhã nessa hora
+    val firstMinute: Int = 0,
     val lastHour: Int? = null, // a última dose do dia não passa dessa hora (21 = até 21h00): se ela cairia depois, a de agora é a última e não se marca outra hoje
-)
+) {
+    val infinitive: String get() = task.substringBefore(" ")
+}
 
 fun periodName(p: Period): String = when (p) {
     Period.MORNING -> "da manhã"
@@ -28,21 +42,69 @@ fun periodName(p: Period): String = when (p) {
     Period.NIGHT -> "da noite"
 }
 
-val DAILY: List<DailyCheck> = listOf(
-    DailyCheck(
-        key = "tdah",
-        name = "remédio de TDAH",
-        task = "tomar o remédio de TDAH",
-        verb = "tomei",
-        doses = 3,
-        question = { at -> "Já tomou o remédio de TDAH ${periodName(periodOf(at))}?" },
-        intervalHours = 5,
-        firstHour = 8,
-        lastHour = 21,
-    ),
+const val LAST_DOSE_HOUR = 21
+
+// Terceira pessoa do pretérito, para a pergunta ("Já tomou ...?"): tomar -> tomou, beber -> bebeu, fazer -> fez
+private val IRREGULAR_3 = mapOf(
+    "fazer" to "fez", "ir" to "foi", "por" to "pôs", "ter" to "teve", "ver" to "viu", "dar" to "deu", "estar" to "esteve",
+    "trazer" to "trouxe", "dizer" to "disse", "poder" to "pôde", "querer" to "quis", "ler" to "leu", "vir" to "veio", "sair" to "saiu", "ser" to "foi",
 )
 
-fun dailyCheck(key: String): DailyCheck? = DAILY.find { it.key == key }
+fun thirdPersonPast(verb: String): String {
+    val v = fold(verb)
+    IRREGULAR_3[v]?.let { return it }
+    return when {
+        v.endsWith("ar") -> v.dropLast(2) + "ou"
+        v.endsWith("er") -> v.dropLast(2) + "eu"
+        v.endsWith("ir") -> v.dropLast(2) + "iu"
+        else -> v
+    }
+}
+
+// "tomar remédio de TDAH" tem verbo no infinitivo? (primeira palavra terminando em ar/er/ir/or, com 4+ letras)
+fun startsWithInfinitive(text: String): Boolean {
+    val first = fold(text.trim().substringBefore(" "))
+    return first.length >= 4 && (first.endsWith("ar") || first.endsWith("er") || first.endsWith("ir") || first == "por") && firstPersonPast(first) != null
+}
+
+fun DailyConfig.toCheck(): DailyCheck {
+    val words = task.trim()
+    val inf = words.substringBefore(" ")
+    val rest = words.substringAfter(" ", "").trim()
+    val name = rest.ifEmpty { words }
+    val past3 = thirdPersonPast(inf)
+    return DailyCheck(
+        key = key ?: fold(words).replace(Regex("[^a-z0-9]+"), "_").trim('_'),
+        name = name,
+        task = words,
+        verb = firstPersonPast(inf) ?: "fiz",
+        doses = doses,
+        question = { at -> (if (rest.isEmpty()) "Já $past3" else "Já $past3 $rest") + " ${periodName(periodOf(at))}?" },
+        intervalHours = intervalHours,
+        firstHour = firstHour,
+        firstMinute = firstMinute,
+        lastHour = LAST_DOSE_HOUR,
+    )
+}
+
+// Hora do dia escrita por você: "8h", "8:30", "8h30", "às 8", "8 da manhã", "9 da noite"
+fun parseClock(text: String): Pair<Int, Int>? {
+    val f = fold(text)
+    val m = Regex("""(\d{1,2})(?:\s*(?:h|:|horas?)\s*(\d{2})?)?""").find(f) ?: return null
+    var h = m.groupValues[1].toInt()
+    val min = m.groupValues[2].toIntOrNull() ?: 0
+    if (("noite" in f || "tarde" in f) && h in 1..11) h += 12
+    if (h > 23 || min > 59) return null
+    return h to min
+}
+
+// Quantas vezes: "3", "3 vezes", "três", "uma vez"
+fun parseCount(text: String): Int? {
+    val f = fold(text)
+    Regex("""\b(\d{1,2})\b""").find(f)?.let { return it.groupValues[1].toInt().takeIf { n -> n in 1..12 } }
+    val words = mapOf("um" to 1, "uma" to 1, "dois" to 2, "duas" to 2, "tres" to 3, "quatro" to 4, "cinco" to 5, "seis" to 6, "sete" to 7, "oito" to 8)
+    return f.split(Regex("""\W+""")).firstNotNullOfOrNull { words[it] }
+}
 
 // Dia local no formato AAAA-MM-DD
 fun dayKey(d: LocalDate): String = d.toString()
@@ -72,7 +134,7 @@ fun doseNumberOfSlot(slot: String): Int = slot.substringAfter(":").toInt()
 
 // Dia seguinte a "day" (AAAA-MM-DD), numa hora fixa. Usado para agendar a 1ª dose de amanhã
 // depois da última dose de hoje (em vez de "intervalHours" depois, que cairia de madrugada).
-fun nextDayAt(day: String, hour: Int): LocalDateTime = LocalDateTime.of(LocalDate.parse(day).plusDays(1), LocalTime.of(hour, 0))
+fun nextDayAt(day: String, hour: Int, minute: Int = 0): LocalDateTime = LocalDateTime.of(LocalDate.parse(day).plusDays(1), LocalTime.of(hour, minute))
 
 // A dose n é a última do dia? Sim se já é a de número `doses`, ou se a próxima (`next`) é a última dose e passaria da hora-limite.
 // O limite só cancela a última dose: as anteriores são agendadas normalmente, mesmo tarde.

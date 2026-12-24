@@ -65,10 +65,10 @@ import br.cbreder.cisco.core.hhmm
 private val Shortcuts = listOf("Hoje" to "O que tenho hoje?", "Amanhã" to "O que tenho amanhã?", "Lista" to "Lista", "Ajuda" to "Ajuda")
 
 @Composable
-fun ChatScreen(model: ChatModel) {
+fun ChatScreen(model: ChatModel, onOpenTasks: () -> Unit) {
     var toDelete by remember { mutableStateOf<Int?>(null) }
     Column(Modifier.fillMaxSize().background(CiscoColors.Bg).imePadding()) {
-        TopBar(model.historyOpen, model::toggleHistory)
+        TopBar(model.historyOpen, model::toggleHistory, onOpenTasks)
         Messages(model, Modifier.weight(1f), onHold = { toDelete = it })
         Shortcuts(model::send)
         Composer(model::send)
@@ -79,7 +79,7 @@ fun ChatScreen(model: ChatModel) {
 }
 
 @Composable
-private fun TopBar(historyOpen: Boolean, onToggle: () -> Unit) {
+private fun TopBar(historyOpen: Boolean, onToggle: () -> Unit, onOpenTasks: () -> Unit) {
     Row(
         Modifier.fillMaxWidth().background(CiscoColors.Panel).statusBarsPadding().padding(horizontal = 14.dp, vertical = 10.dp),
         verticalAlignment = Alignment.CenterVertically,
@@ -93,23 +93,54 @@ private fun TopBar(historyOpen: Boolean, onToggle: () -> Unit) {
             Text("Cisco", color = CiscoColors.Text, fontSize = 17.sp, fontWeight = FontWeight.Bold)
             Text("estagiário de plantão", color = CiscoColors.Muted, fontSize = 13.sp)
         }
-        Pill(
-            label = if (historyOpen) "Fechar histórico" else "Histórico",
-            border = if (historyOpen) CiscoColors.Accent else CiscoColors.Border,
-            color = if (historyOpen) CiscoColors.Text else CiscoColors.Muted,
-            minHeight = 32.dp, fontSize = 14.sp, onClick = onToggle,
-        )
+        MoreMenu(historyOpen, onToggle, onOpenTasks)
+    }
+}
+
+// Os três pontinhos: um só botão para o que não é a conversa (a página Tarefas e o histórico)
+@Composable
+private fun MoreMenu(historyOpen: Boolean, onToggleHistory: () -> Unit, onOpenTasks: () -> Unit) {
+    var open by remember { mutableStateOf(false) }
+    Box {
+        Box(
+            Modifier.size(48.dp).clip(CircleShape)
+                .semantics { contentDescription = "Mais opções" }
+                .clickable(role = androidx.compose.ui.semantics.Role.Button) { open = true },
+            contentAlignment = Alignment.Center,
+        ) {
+            Column(verticalArrangement = Arrangement.spacedBy(3.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+                // o histórico aberto aparece nos pontinhos em azul (antes era a borda do círculo)
+                repeat(3) { Box(Modifier.size(3.dp).clip(CircleShape).background(if (historyOpen) CiscoColors.AccentText else CiscoColors.Text)) }
+            }
+        }
+        androidx.compose.material3.DropdownMenu(
+            expanded = open, onDismissRequest = { open = false },
+            containerColor = CiscoColors.BubbleBot,
+            shape = RoundedCornerShape(CiscoShapes.Card),
+        ) {
+            androidx.compose.material3.DropdownMenuItem(
+                text = { Text("Tarefas", color = CiscoColors.Text, fontSize = 16.sp) },
+                modifier = Modifier.heightIn(min = 48.dp),
+                onClick = { open = false; onOpenTasks() },
+            )
+            androidx.compose.material3.DropdownMenuItem(
+                text = { Text(if (historyOpen) "Fechar histórico" else "Histórico", color = CiscoColors.Text, fontSize = 16.sp) },
+                modifier = Modifier.heightIn(min = 48.dp),
+                onClick = { open = false; onToggleHistory() },
+            )
+        }
     }
 }
 
 @Composable
-private fun Pill(
+internal fun Pill(
     label: String, border: Color, color: Color, minHeight: androidx.compose.ui.unit.Dp, fontSize: androidx.compose.ui.unit.TextUnit,
-    background: Color = Color.Transparent, padding: PaddingValues = PaddingValues(horizontal = 12.dp), onClick: () -> Unit,
+    background: Color = Color.Transparent, padding: PaddingValues = PaddingValues(horizontal = 12.dp), description: String? = null, onClick: () -> Unit,
 ) {
     Box(
         Modifier.heightIn(min = minHeight).clip(CircleShape).background(background).border(BorderStroke(1.dp, border), CircleShape)
-            .clickable(onClick = onClick).padding(padding),
+            .semantics { if (description != null) contentDescription = description }
+            .clickable(role = androidx.compose.ui.semantics.Role.Button, onClick = onClick).padding(padding),
         contentAlignment = Alignment.Center,
     ) { Text(label, color = color, fontSize = fontSize) }
 }

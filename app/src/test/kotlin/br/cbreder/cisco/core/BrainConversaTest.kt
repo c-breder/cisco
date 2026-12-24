@@ -217,6 +217,7 @@ class DiagnosticoTest : BrainTestBase() {
         val remote = FakeRemote()
         val connected = newBrain(MemoryStorage(), remote = remote)
         connected.state.userName = ""
+        connected.state.dailyAsked = true
         connected.start()
         connected.handle("pagar luz hoje às 15h")
         val reply = connected.handle("diagnóstico")[0]
@@ -247,6 +248,7 @@ class ConfiguracaoGuiadaTest : BrainTestBase() {
     @Test fun aoInstalarApresentaPerguntaONomePedeABateriaESegueSozinho() = run {
         val phone = FakePhone(xiaomi = true, batteryOk = false, notificationsOk = true)
         val b = newBrain(MemoryStorage(), phone)
+        b.state.dailyAsked = true
         val first = b.start().joinToString("\n")
         assertContains(first, "Eu sou o Cisco")
         assertContains(first, "como você quer que eu te chame?")

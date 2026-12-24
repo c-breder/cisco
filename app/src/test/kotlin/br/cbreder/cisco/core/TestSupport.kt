@@ -19,22 +19,25 @@ open class FakeReminders : Reminders {
     val scheduled = LinkedHashMap<Int, LocalDateTime?>()
     val once = mutableListOf<Pair<Int, LocalDateTime>>()
     val nagged = mutableSetOf<Int>()
+    val firstDose = LinkedHashMap<Int, LocalDateTime?>() // alarme diário da 1ª dose (não é tarefa): id -> próxima hora
     var pendingIds: List<Int>? = null // null = tudo que foi agendado
     var tested = 0
 
     override suspend fun schedule(task: Task, nag: Boolean, nagFrom: LocalDateTime?) {
+        if (task.id in FIRST_DOSE_ID until SNOOZE_OFFSET) { firstDose[task.id] = task.due; return }
         scheduled[task.id] = if (task.done) null else task.due
         if (nag && !task.done && task.due != null) nagged.add(task.id) else nagged.remove(task.id)
     }
     override suspend fun scheduleOnce(task: Task, at: LocalDateTime, nag: Boolean) { once.add(task.id to at) }
     override suspend fun cancel(taskId: Int) {
+        if (taskId in FIRST_DOSE_ID until SNOOZE_OFFSET) { firstDose.remove(taskId); return }
         scheduled[taskId] = null
         nagged.remove(taskId) // como o de verdade: cancela também a insistência
     }
     override suspend fun cancelNags(taskId: Int) { nagged.remove(taskId) }
     override suspend fun openExactAlarmSettings() {}
     override suspend fun diagnose(): Diagnosis {
-        val ids = pendingIds ?: scheduled.filterValues { it != null }.keys.toList()
+        val ids = pendingIds ?: (scheduled.filterValues { it != null }.keys + firstDose.filterValues { it != null }.keys).toList()
         return Diagnosis(true, "granted", "granted", "importância 5", ids.map { ScheduledAlarm(it, null) })
     }
     override suspend fun test(seconds: Int) { tested = seconds }
@@ -56,6 +59,9 @@ class FakePhone(
 
 fun dt(y: Int, mo: Int, d: Int, h: Int = 0, mi: Int = 0): LocalDateTime = LocalDateTime.of(y, mo, d, h, mi)
 
+// Rotina que os testes do remédio usam: 3 vezes por dia, 1º aviso às 8h, de 5 em 5 horas (o que o app trazia fixo antes)
+val TDAH = DailyConfig("tomar remédio de TDAH", 3, 8, 0, 5, "tdah")
+
 abstract class BrainTestBase {
     var clock: LocalDateTime = dt(2026, 11, 14, 10, 0) // sábado, 14/11/2026, 10:00
     lateinit var rem: FakeReminders
@@ -69,6 +75,8 @@ abstract class BrainTestBase {
         store = MemoryStorage()
         brain = newBrain(store) // random 0: sempre a primeira frase
         brain.state.userName = "" // sem nome: os testes do nome ficam em "seu nome"
+        brain.state.dailyConfigs = mutableListOf(TDAH) // as rotinas já configuradas: os testes do remédio partem daqui
+        brain.state.dailyAsked = true
         brain.start()
     }
 

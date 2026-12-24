@@ -16,24 +16,34 @@ class AlarmPlanTest {
         assertEquals(listOf(AlarmSpec(7, dt(2026, 11, 14, 11), "Lembra de passar na farmácia.")), plan)
     }
 
-    @Test fun insistenciaComecaDepoisDaHoraComOsTextosDaTarefa() {
+    @Test fun avisoPrincipalLevaOsTextosDaInsistencia() {
         val plan = AlarmPlan.forTask(task(dt(2026, 11, 14, 11)), nag = true, nagFrom = null, now = now)
-        assertEquals(NAG_COUNT + 1, plan.size)
-        val first = plan.first { it.id == nagId(7, 1) }
-        assertEquals(dt(2026, 11, 14, 11, 2), first.at) // 2 min depois da hora
-        assertEquals("Já passou na farmácia?", first.body)
-        val last = plan.first { it.id == nagId(7, NAG_COUNT) }
-        assertEquals(dt(2026, 11, 14, 11).plusMinutes(NAG_OFFSETS_MIN.last().toLong()), last.at)
-        assertTrue(plan.any { it.id == 7 })
+        assertEquals(1, plan.size) // a insistência só começa quando o principal tocar
+        assertEquals(7, plan[0].id)
+        assertEquals(task(null).alerts!!.nags.size, plan[0].nags.size)
+        assertEquals("Já passou na farmácia?", plan[0].nags[0])
+        assertTrue(AlarmPlan.forTask(task(dt(2026, 11, 14, 11)), nag = false, nagFrom = null, now = now)[0].nags.isEmpty())
     }
 
-    @Test fun insistenciaContaDoLembreteSemRespostaEPulaOQueJaPassou() {
-        // tocou às 9:00 e ninguém respondeu: só sobram os avisos que ainda não passaram (a partir das 10:00)
+    @Test fun cadaAvisoRepetidoAgendaOSeguinteDe2Em2Minutos() {
+        val texts = listOf("a", "b", "c")
+        val first = AlarmPlan.nextNag(7, 0, texts, dt(2026, 11, 14, 11, 2))
+        assertEquals(nagId(7, 1), first.id)
+        assertEquals("a", first.body)
+        assertEquals(nagId(7, 3), AlarmPlan.nextNag(7, 2, texts, now).id)
+        assertEquals(nagId(7, 1), AlarmPlan.nextNag(7, 3, texts, now).id) // volta ao primeiro texto, sem fim
+        assertTrue(first.nags == texts)
+        assertEquals(2L, NAG_EVERY_MIN)
+    }
+
+    @Test fun semRespostaDepoisDaHoraRetomaNoProximoMultiploDe2Minutos() {
+        // tocou às 9:00 e ninguém respondeu; agora são 10:00 e 30 s: o próximo aviso é às 10:02
         val t = task(dt(2026, 11, 15, 9), repeat = Repeat.Daily)
-        val plan = AlarmPlan.forTask(t, nag = true, nagFrom = dt(2026, 11, 14, 9), now = now)
-        val nags = plan.filter { it.id != 7 }
-        assertTrue(nags.all { it.at.isAfter(now) })
-        assertTrue(nags.size < NAG_COUNT)
+        val plan = AlarmPlan.forTask(t, nag = true, nagFrom = dt(2026, 11, 14, 9), now = now.plusSeconds(30))
+        val nag = plan.single { it.id != 7 }
+        assertEquals(dt(2026, 11, 14, 10, 2), nag.at)
+        assertTrue(plan.any { it.id == 7 && it.repeat == Repeat.Daily })
+        assertEquals(dt(2026, 11, 14, 10, 2), AlarmPlan.nextNagAt(dt(2026, 11, 14, 9), now.plusSeconds(30)))
     }
 
     @Test fun diarioAgendaAProximaOcorrenciaERepete() {
@@ -71,7 +81,7 @@ class AlarmPlanTest {
 
     @Test fun idsDeCancelamentoCobremTudo() {
         assertEquals(99, AlarmPlan.nagIds(7).size)
-        assertTrue(nagId(7, NAG_COUNT) in AlarmPlan.nagIds(7))
+        assertTrue(nagId(7, NAG_MAX_CANCEL) in AlarmPlan.nagIds(7))
         assertEquals(listOf(7, SNOOZE_OFFSET + 7), AlarmPlan.mainIds(7))
         assertTrue(AlarmPlan.nagIds(7).all { isNag(it) && taskIdOf(it) == 7 })
         assertFalse(isNag(7))

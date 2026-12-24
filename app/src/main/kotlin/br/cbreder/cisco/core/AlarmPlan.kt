@@ -10,6 +10,8 @@ const val NAG_MAX_CANCEL = 99 // k vai de 1 até 99 (o próximo dígito já seri
 fun nagId(taskId: Int, k: Int) = NAG_BASE + taskId * 100 + k
 
 // Um aviso a agendar. repeat != null: ao tocar, o receptor agenda o próximo (diário ou semanal) sozinho.
+// nags: os textos da insistência. Se não está vazio, quando este aviso toca o receptor já agenda o primeiro aviso repetido
+// (e cada repetido agenda o seguinte), de 2 em 2 minutos, até a tarefa ser dada como feita (que cancela tudo).
 data class AlarmSpec(
     val id: Int, // também é o id da notificação (taskIdOf(id) devolve a tarefa)
     val at: LocalDateTime,
@@ -17,22 +19,32 @@ data class AlarmSpec(
     val repeat: Repeat? = null,
     val hour: Int = at.hour,
     val minute: Int = at.minute,
+    val nags: List<String> = emptyList(),
 )
 
 object AlarmPlan {
+    // Textos dos avisos repetidos: os da tarefa, ou os padrões
+    fun nagTexts(task: Task): List<String> = task.alerts?.nags?.takeIf { it.isNotEmpty() } ?: (1..4).map { nagText(task.text, it) }
+
     // Avisos de uma tarefa com hora. Vazio se está feita ou sem hora.
-    // nag: depois da hora, repete o aviso até você responder; nagFrom: de onde contar (lembrete de hoje ainda sem resposta)
+    // nag: se fica insistindo; nagFrom: de onde contar (lembrete de hoje que já tocou e ainda está sem resposta)
     fun forTask(task: Task, nag: Boolean, nagFrom: LocalDateTime?, now: LocalDateTime): List<AlarmSpec> {
         val due = task.due
         if (task.done || due == null) return emptyList()
         val body = task.alerts?.first ?: alertText(task.text, task.id)
+        val texts = if (nag) nagTexts(task) else emptyList()
         val out = mutableListOf<AlarmSpec>()
-        if (nag) out += nags(task, nagFrom ?: due, now)
+        // já tocou e está sem resposta: recomeça a insistir (o próximo "feito" cancela); se ainda não tocou, a insistência
+        // começa sozinha quando o aviso principal tocar
+        if (nag) {
+            val from = nagFrom ?: due
+            if (!from.isAfter(now)) out += nextNag(task.id, 0, texts, nextNagAt(from, now))
+        }
         val repeat = task.repeat
         if (repeat != null) {
-            out += AlarmSpec(task.id, nextOccurrence(repeat, due.hour, due.minute, now), body, repeat)
+            out += AlarmSpec(task.id, nextOccurrence(repeat, due.hour, due.minute, now), body, repeat, nags = texts)
         } else if (due.isAfter(now)) {
-            out += AlarmSpec(task.id, due, body)
+            out += AlarmSpec(task.id, due, body, nags = texts)
         }
         return out
     }
@@ -40,16 +52,19 @@ object AlarmPlan {
     // "Adiar": um aviso avulso, sem mexer na recorrência
     fun once(task: Task, at: LocalDateTime, nag: Boolean, now: LocalDateTime): List<AlarmSpec> {
         val body = task.alerts?.first ?: alertText(task.text, task.id)
-        return (if (nag) nags(task, at, now) else emptyList()) + AlarmSpec(SNOOZE_OFFSET + task.id, at, body)
+        return listOf(AlarmSpec(SNOOZE_OFFSET + task.id, at, body, nags = if (nag) nagTexts(task) else emptyList()))
     }
 
-    // Os avisos repetidos depois da hora (só os que ainda não passaram)
-    private fun nags(task: Task, from: LocalDateTime, now: LocalDateTime): List<AlarmSpec> {
-        val texts = task.alerts?.nags?.takeIf { it.isNotEmpty() }
-        return (1..NAG_COUNT).mapNotNull { k ->
-            val at = from.plusMinutes(NAG_OFFSETS_MIN[k - 1].toLong())
-            if (!at.isAfter(now)) null else AlarmSpec(nagId(task.id, k), at, texts?.get((k - 1) % texts.size) ?: nagText(task.text, k))
-        }
+    // Próxima hora de aviso repetido: de NAG_EVERY_MIN em NAG_EVERY_MIN minutos a partir de `from`, a primeira depois de `now`
+    fun nextNagAt(from: LocalDateTime, now: LocalDateTime): LocalDateTime {
+        val elapsed = java.time.Duration.between(from, now).toMinutes().coerceAtLeast(0)
+        return from.plusMinutes((elapsed / NAG_EVERY_MIN + 1) * NAG_EVERY_MIN)
+    }
+
+    // O aviso repetido que vem depois do de número k (0 = o aviso principal): o texto muda de um para o outro
+    fun nextNag(taskId: Int, k: Int, texts: List<String>, at: LocalDateTime): AlarmSpec {
+        val next = k % texts.size + 1
+        return AlarmSpec(nagId(taskId, next), at, texts[next - 1], nags = texts)
     }
 
     // Só as doses ganham o alarme de despertador (imune ao "balde de uso" do Android)

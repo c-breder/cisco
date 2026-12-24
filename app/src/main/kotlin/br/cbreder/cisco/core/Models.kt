@@ -7,6 +7,8 @@ import java.time.LocalDateTime
 // Etapas da configuração guiada (permissões para os avisos chegarem)
 enum class SetupStep { NOTIFICATIONS, BATTERY, AUTOSTART, FLOATING, RECENTS, DONE }
 
+enum class DailyStep { ASK, NAME, COUNT, FIRST, INTERVAL, MORE }
+
 enum class WhichAction { DELETE, DONE }
 
 // Pergunta em aberto (null = nenhuma)
@@ -24,6 +26,8 @@ sealed interface Pending {
     data class NoteWhen(val noteId: Int) : Pending
     // "Esse é o remédio de TDAH da manhã?" depois de anotar um remédio de todo dia
     data class LinkDaily(val taskId: Int, val key: String) : Pending
+    // configurando as rotinas de todo dia (primeira abertura, "rotina diária" ou depois de resetar): pergunta a pergunta
+    data class DailySetup(val step: DailyStep, val task: String? = null, val doses: Int = 1, val hour: Int = 0, val minute: Int = 0) : Pending
     // "De qual você tá falando?": a próxima mensagem (número ou nome) diz qual
     data class Which(val action: WhichAction) : Pending
     // depois de "erro": "era isso que você quis dizer, ou é outro assunto?" — só aprende se confirmar

@@ -9,6 +9,7 @@ import java.time.LocalDateTime
 const val SNOOZE_OFFSET = 100_000 // id das notificações de "adiar", para não apagar a recorrência
 const val NAG_BASE = 1_000_000 // ids dos avisos repetidos: NAG_BASE + tarefa * 100 + k
 const val TEST_ID = 99_999
+const val FIRST_DOSE_ID = 90_000 // alarme diário da 1ª dose de cada coisa diária (DAILY): FIRST_DOSE_ID + posição na lista
 
 // De qualquer id de notificação para o número da tarefa
 fun taskIdOf(notificationId: Int): Int = when {
@@ -30,7 +31,7 @@ class Diagnosis(
 )
 
 interface Reminders {
-    // nag: depois da hora, repete o aviso até você responder (ver NAG_OFFSETS_MIN).
+    // nag: depois da hora, repete o aviso até você responder (de NAG_EVERY_MIN em NAG_EVERY_MIN minutos, sem fim).
     // nagFrom: a hora de onde contar a insistência (lembrete de hoje ainda sem resposta); sem ela, conta da próxima vez.
     suspend fun schedule(task: Task, nag: Boolean = false, nagFrom: LocalDateTime? = null)
     suspend fun scheduleOnce(task: Task, at: LocalDateTime, nag: Boolean = false)

@@ -18,7 +18,7 @@ val HELP: String = listOf(
     "",
     "Se você não responder um aviso, eu insisto de minuto em minuto até você dizer \"feito\".",
     "",
-    "Remédio de TDAH: na primeira vez do dia (ou depois de 2 horas sem abrir o app) eu pergunto se você já tomou o da manhã, da tarde ou da noite. Responda \"tomei\", \"não tomei\" ou \"me lembre em 10 minutos\". Quando você toma (\"tomei\", \"tomei às 14h\", \"tomei há 2 horas\"), eu te lembro da próxima 5 horas depois.",
+    "Tarefas de todo dia (remédio, água...): na primeira vez eu pergunto quais são, quantas vezes por dia, a hora do primeiro aviso e o intervalo. O primeiro aviso do dia toca sempre; os outros eu marco quando você diz que fez (\"tomei\", \"tomei às 14h\", \"não tomei\", \"me lembre em 10 minutos\"). \"rotina diária\" mostra, \"refazer rotina diária\" recomeça e \"adicionar rotina diária\" acrescenta mais uma.",
     "",
     "Pra eu só guardar uma informação (sem lembrete):",
     "- guarde na memória: a senha do wi-fi da vó fica atrás do roteador",

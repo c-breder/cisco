@@ -134,7 +134,7 @@ class RemedioLigadoAoTdahTest : BrainTestBase() {
         val reply = say("cisco tenho que tomar remedio todo di as 8h")
         assertEquals("Claro, Carol!\n[todo dia às 08:00 · tomar remedio]\nEsse é o remédio de TDAH da manhã?", reply)
         assertEquals(listOf("Sim", "Não, é outro"), brain.messages.last().actions!!.map { it.label })
-        assertContains(say("sim"), "conto como a dose da manhã do remédio de TDAH")
+        assertContains(say("sim"), "conto como a dose da manhã de remédio de TDAH")
         assertEquals("tdah", brain.state.tasks[0].dailyLink)
     }
 
@@ -145,7 +145,7 @@ class RemedioLigadoAoTdahTest : BrainTestBase() {
     }
 
     @Test fun seAFraseJaDizTdahLigaSemPerguntar() = run {
-        assertContains(say("tomar o remédio de TDAH todo dia às 8h"), "conto como a dose da manhã")
+        assertContains(say("tomar remédio de TDAH todo dia às 8h"), "conto como a dose da manhã")
         assertEquals("tdah", brain.state.tasks[0].dailyLink)
     }
 
@@ -177,9 +177,8 @@ class RemedioLigadoAoTdahTest : BrainTestBase() {
         say("tomei") // 1ª dose
         clock = at(15, 17, 55) // 2ª dose: a 3ª seria 22:55, passa do limite das 21h
         assertContains(say("tomei"), "Essa era a última de hoje. Te lembro amanhã às 08:00")
-        val next = brain.state.tasks.last { it.daily != null }
-        assertEquals(16, next.due!!.dayOfMonth)
-        assertEquals(8, next.due!!.hour)
+        assertEquals(0, brain.state.tasks.count { it.daily != null && !it.done })
+        assertEquals(dt(2026, 11, 16, 8, 0), rem.firstDose[FIRST_DOSE_ID]) // alarme diário de amanhã
     }
 
     @Test fun terceiraDoseAteAs21hAindaEMarcada() = run {
@@ -200,7 +199,7 @@ class RemedioLigadoAoTdahTest : BrainTestBase() {
         clock = at(15, 7)
         assertEquals("Bom dia!\nHoje ainda tem: 08:00 tomar remedio.", abrir()) // o lembrete das 8h ainda vai tocar
         clock = at(15, 9, 30) // tocou com o app fechado e ninguém respondeu
-        assertEquals("Bom dia! Já tomou o remédio de TDAH da manhã?", abrir())
+        assertEquals("Bom dia! Já tomou remédio de TDAH da manhã?", abrir())
     }
 
     @Test fun tomouPelaPerguntaDoTdahOLembreteParaDeInsistir() = run {
@@ -379,7 +378,7 @@ class AprenderComOErroTest : BrainTestBase() {
 }
 
 class ArrumacaoDe17Test : BrainTestBase() {
-    @Test fun zeraTarefasAnotacoesCorrecoesMantemHabitosEAgendaAProximaDose() = run {
+    @Test fun zeraTarefasAnotacoesCorrecoesEMantemHabitos() = run {
         clock = dt(2026, 11, 17, 9, 0) // 09:00, a dose das 8h já "passou"
         val dirtyState = brain.state.deepCopy().also {
             it.cleanup20261117 = false
@@ -392,10 +391,7 @@ class ArrumacaoDe17Test : BrainTestBase() {
         val b = newBrain(MemoryStorage(dirtyState))
         val replies = b.start().joinToString("\n")
         assertContains(replies, "Arrumei a bagunça de ontem")
-        assertContains(replies, "próxima às 13:00") // 8h + 5h, não a hora em que abriu o app
-        assertEquals(1, b.state.tasks.size) // a tarefa "lixo" sumiu; só sobra a da próxima dose
-        assertEquals(DailyRef("tdah", "2026-11-17:2"), b.state.tasks[0].daily)
-        assertEquals(dt(2026, 11, 17, 13, 0), b.state.tasks[0].due)
+        assertEquals(0, b.state.tasks.size) // a tarefa "lixo" sumiu
         assertEquals(0, b.state.notes.size)
         assertEquals(0, b.state.learned.size)
         assertEquals(1, b.state.history.size) // hábitos preservados
@@ -432,6 +428,7 @@ class FeitoEnquantoOAppAbreTest : BrainTestBase() {
         val slow = SlowReminders(this)
         val b = Brain(MemoryStorage(), slow, { clock }, { 0.0 })
         b.state.userName = ""
+        b.state.dailyAsked = true
         b.start()
         b.handle("me lembra de ligar pra Ana às 10:30")
         val t = b.state.tasks.last()
@@ -448,6 +445,8 @@ class FeitoEnquantoOAppAbreTest : BrainTestBase() {
         val slow = SlowReminders(this)
         val b = Brain(MemoryStorage(), slow, { clock }, { 0.0 })
         b.state.userName = ""
+        b.state.dailyConfigs = mutableListOf(TDAH)
+        b.state.dailyAsked = true
         b.start()
         clock = dt(2026, 11, 15, 9, 0)
         b.start()

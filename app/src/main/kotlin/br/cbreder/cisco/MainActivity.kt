@@ -14,6 +14,12 @@ import br.cbreder.cisco.android.ReminderEvents
 import br.cbreder.cisco.core.NotificationAction
 import br.cbreder.cisco.ui.ChatModel
 import br.cbreder.cisco.ui.ChatScreen
+import br.cbreder.cisco.ui.TasksModel
+import br.cbreder.cisco.ui.TasksScreen
+import androidx.activity.compose.BackHandler
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -24,13 +30,23 @@ class MainActivity : ComponentActivity() {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
     private val app get() = CiscoApp.from(this)
     private lateinit var model: ChatModel
+    private lateinit var tasks: TasksModel
+    private var onTasksPage by mutableStateOf(false)
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         val bg = Color.parseColor("#0A1628")
         enableEdgeToEdge(statusBarStyle = SystemBarStyle.dark(bg), navigationBarStyle = SystemBarStyle.dark(bg))
         model = ChatModel(app.brain, scope)
-        setContent { ChatScreen(model) }
+        tasks = TasksModel(app.brain, scope)
+        setContent {
+            if (onTasksPage) {
+                BackHandler { closeTasks() }
+                TasksScreen(tasks, onBack = { closeTasks() })
+            } else {
+                ChatScreen(model, onOpenTasks = { tasks.refresh(); onTasksPage = true })
+            }
+        }
         if (Build.VERSION.SDK_INT >= 33 && checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
             requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), 1)
         }
@@ -43,6 +59,12 @@ class MainActivity : ComponentActivity() {
             model.open()
             handleAction(intent)
         }
+    }
+
+    // Volta para a conversa já com o que mudou na página (apagar, feito...) refletido nas mensagens
+    private fun closeTasks() {
+        onTasksPage = false
+        scope.launch { model.refresh() }
     }
 
     override fun onNewIntent(intent: Intent) {
@@ -73,6 +95,7 @@ class MainActivity : ComponentActivity() {
             scope.launch {
                 app.brain.onFired(id, nag)
                 model.refresh()
+                if (onTasksPage) tasks.refresh()
             }
         }
     }

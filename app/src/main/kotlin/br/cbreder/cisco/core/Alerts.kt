@@ -5,10 +5,9 @@ package br.cbreder.cisco.core
 
 const val TIMER = "Temporizador" // tarefa sem texto: "me chama daqui 5 min", "5 minutos"
 
-// Avisos repetidos depois da hora, até você responder: de 2 em 2 minutos nos primeiros 20,
-// depois de 5 em 5 até completar 2 horas (30 avisos por tarefa; o Android aceita 500 por app)
-val NAG_OFFSETS_MIN: List<Int> = (1..10).map { it * 2 } + (0 until 20).map { 25 + it * 5 }
-val NAG_COUNT = NAG_OFFSETS_MIN.size
+// Aviso repetido de 2 em 2 minutos, sem limite, até você dizer "feito". Cada aviso agenda o seguinte quando toca
+// (ver AlarmReceiver), então só há um alarme de insistência pendente por tarefa.
+const val NAG_EVERY_MIN = 2L
 
 private val CALLS = listOf("Psiu!", "Ei, vem aqui!", "Ô, chegou a hora!")
 private val NAGS = listOf("Psiu, ainda tô esperando", "Ei, vem aqui", "Ô, não esquece", "Psiu, olha aqui")
